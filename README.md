@@ -205,6 +205,23 @@ returns a `ProductBPResult` with:
 
 `sample_exact(...)` is a convenience wrapper that runs BP and draws one sample.
 
+### Exact counting
+
+`count_accepted` counts fixed-length sequences accepted by a DFA using Python
+integers. It can use the acceptor's alphabet or a mapping from symbols to
+positive integer multiplicities.
+
+```python
+from vo_regular_bp import count_accepted, forbidden_substring_acceptor
+
+acceptor = forbidden_substring_acceptor([("1", "1")], alphabet=("0", "1"))
+assert count_accepted(acceptor, length=3) == 5
+```
+
+Use `sample_accepted` for uniform draws and `iter_accepted` for deterministic
+enumeration. Use `run_bp_exact` for weighted context graphs with `int` or
+`fractions.Fraction` weights. See the [exact counting guide](docs/library_usage.md#exact-counting).
+
 ### Most Probable Sequence
 
 `most_probable_sequence(graph, acceptor, length=...)` finds an accepted sequence

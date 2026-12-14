@@ -66,6 +66,59 @@ horizon, and constraints.
 For the lower-level exact product-BP engine, use `ContextGraph`, DFA helpers,
 and `run_bp(...)`.
 
+## Exact counting
+
+`count_accepted(acceptor, length=..., alphabet=...)` returns a Python integer
+for the number of accepted sequences of exactly that length. It builds only
+reachable DFA states and retains integer suffix counts by layer. The alphabet
+defaults to `acceptor.alphabet`. Supply one explicitly if the acceptor has none.
+`start_acceptor_state` optionally selects the state before the first symbol.
+For length zero, the count is one if the chosen state accepts the empty sequence
+and zero otherwise.
+
+```python
+from vo_regular_bp import (
+    count_accepted, forbidden_substring_acceptor, iter_accepted, sample_accepted,
+)
+
+alphabet = ("a", "b")
+acceptor = forbidden_substring_acceptor([("b", "b")], alphabet=alphabet)
+assert count_accepted(acceptor, length=2) == 3
+assert list(iter_accepted(acceptor, length=2, alphabet=alphabet, limit=2)) == [
+    ("a", "a"), ("a", "b"),
+]
+draw = sample_accepted(acceptor, length=2, alphabet=alphabet, rng=42)
+```
+
+Pass `{symbol: multiplicity}` when a symbol stands for several interchangeable
+symbols. Multiplicities are positive integers. Counting and sampling include all
+represented sequences, while sampling returns their class symbols. Enumeration
+yields each class sequence once. Ordered inputs use their supplied order, and
+sets use a deterministic symbol sort. For custom symbols, pass an ordered
+alphabet to specify the order directly. Sampling accepts an integer seed or a
+`random.Random` instance and raises `ValueError` if no sequence is accepted.
+
+Counting, sampling, and enumeration treat positive DFA weights as one legal
+transition and zero as a ban. Explicit DFA weights in these APIs must be integers
+or `Fraction` values.
+
+For weighted context models, `run_bp_exact` returns an `ExactProductBPResult`
+with exact `partition_function` and per-layer `betas` indexed by
+`(context_state, acceptor_state)`. Both context probabilities and DFA weights
+must be supplied as `int` or `fractions.Fraction`. A float in a reached context
+row or on a legal DFA transition raises `TypeError`. Pass rational probabilities
+directly to `ContextGraph.from_probabilities` or through `Edge` values when
+constructing a `ContextGraph`.
+
+```python
+from fractions import Fraction
+from vo_regular_bp import ContextGraph, positional_acceptor, run_bp_exact
+
+graph = ContextGraph.from_probabilities({(): {"a": Fraction(1, 3), "b": Fraction(2, 3)}})
+acceptor = positional_acceptor(2, {0: "a"})
+assert run_bp_exact(graph, acceptor, length=2).partition_function == Fraction(1, 3)
+```
+
 ## Most Probable Sequence
 
 The public fixed-horizon optimization API is:
