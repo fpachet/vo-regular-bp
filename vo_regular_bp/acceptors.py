@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 from itertools import product
 from typing import Callable, Hashable, Iterable, Mapping, Protocol, Sequence
 
@@ -275,6 +276,53 @@ def has_custom_transition_weights(acceptor: object) -> bool:
         getattr(acceptor, "_transition_weights", None)
         or getattr(acceptor, "_transition_weight_func", None) is not None
     )
+
+
+def _exact_weight_reader(
+    acceptor: DFA,
+) -> Callable[[State, Symbol], int | Fraction] | None:
+    """Resolve the weight source once; None denotes implicit unit weights."""
+
+    read = getattr(acceptor, "transition_weight", None)
+    if read is None:
+        return None
+    if getattr(read, "__func__", None) is DFA.transition_weight:
+        components = getattr(acceptor, "component_acceptors", None)
+        if components is not None:
+            readers = tuple(
+                (index, reader)
+                for index, component in enumerate(components)
+                if (reader := _exact_weight_reader(component)) is not None
+            )
+            if not readers:
+                return None
+
+            def product_weight(state, symbol):
+                total = 1
+                for index, reader in readers:
+                    total *= reader(state[index], symbol)
+                return total
+
+            return product_weight
+
+        read = getattr(acceptor, "_transition_weight_func", None)
+        if read is None:
+            weights = getattr(acceptor, "_transition_weights", None)
+            if not weights:
+                return None
+
+            def read(state, symbol):
+                return weights.get(state, {}).get(symbol, 1)
+
+    def checked_weight(state, symbol):
+        weight = read(state, symbol)
+        if not isinstance(weight, (int, Fraction)):
+            raise TypeError("exact DFA transition weights must be integers or Fractions")
+        if weight < 0:
+            raise ValueError(f"negative transition weight for state {state!r} and symbol {symbol!r}")
+        return weight
+
+    return checked_weight
 
 
 def positional_acceptor(

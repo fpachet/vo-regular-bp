@@ -95,6 +95,7 @@ from .constraints import (
     compile_constraints,
 )
 from .context import Context, ContextGraph, Edge, Symbol
+from .exact_count import count_accepted, iter_accepted, sample_accepted
 from .metrics import empirical_distribution, total_variation
 from .minimization import (
     ExactQuotientStats,
@@ -160,6 +161,9 @@ __all__ = [
     "meter_acceptor",
     "positional_acceptor",
     "true_acceptor",
+    "count_accepted",
+    "iter_accepted",
+    "sample_accepted",
     # General product inference.
     "LazyBackoffContextModel",
     "PositionalBPResult",
