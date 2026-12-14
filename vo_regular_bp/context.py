@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from fractions import Fraction
 import math
 from typing import Hashable, Iterable, Mapping, Protocol, Sequence
 
@@ -56,11 +57,13 @@ class ContextGraph:
         validate: bool = True,
     ) -> None:
         normalized: dict[Context, tuple[Edge, ...]] = {}
+        exact_probabilities: dict[Context, tuple[float | int | Fraction, ...]] = {}
         states: set[Context] = {_as_context(start_state)}
         emitted: set[Symbol] = set(alphabet or ())
 
         for raw_state, raw_edges in edges_by_state.items():
             state = _as_context(raw_state)
+            raw_edges = tuple(raw_edges)
             edges = tuple(
                 Edge(
                     edge.symbol,
@@ -71,12 +74,16 @@ class ContextGraph:
                 for edge in raw_edges
             )
             normalized[state] = edges
+            # Keep original rational inputs alongside the existing float rows.
+            if any(isinstance(edge.probability, (int, Fraction)) for edge in raw_edges):
+                exact_probabilities[state] = tuple(edge.probability for edge in raw_edges)
             states.add(state)
             for edge in edges:
                 states.add(edge.next_state)
                 emitted.add(edge.symbol)
 
         self._edges = normalized
+        self._exact_probabilities = exact_probabilities
         self.start_state = _as_context(start_state)
         self.states = frozenset(states)
         self.alphabet = frozenset(emitted)
@@ -165,7 +172,7 @@ class ContextGraph:
             }
             state_supports[context] = float(sum(continuation_counts[context].values()))
             edges_by_state[context] = [
-                Edge(symbol, float(prob), cls._canon(context, symbol, contexts, max_order))
+                Edge(symbol, prob, cls._canon(context, symbol, contexts, max_order))
                 for symbol, prob in probs.items()
                 if prob > 0.0
             ]
@@ -354,6 +361,16 @@ class ContextGraph:
         """Outgoing edges for a context, or an empty tuple for dead contexts."""
 
         return self._edges.get(self._resolve_state(state), ())
+
+    def _exact_outgoing(
+        self, state: Context,
+    ) -> Iterable[tuple[Symbol, float | int | Fraction, Context]]:
+        context = self._resolve_state(state)
+        edges = self._edges.get(context, ())
+        probabilities = getattr(self, "_exact_probabilities", {}).get(context)
+        if probabilities is None:
+            return ((edge.symbol, edge.probability, edge.next_state) for edge in edges)
+        return ((edge.symbol, prob, edge.next_state) for edge, prob in zip(edges, probabilities))
 
     def _resolve_state(self, state: Iterable[Symbol] | Context) -> Context:
         context = _as_context(state)

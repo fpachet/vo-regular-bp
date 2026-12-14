@@ -1,4 +1,5 @@
 from collections import Counter
+from fractions import Fraction
 from itertools import product
 import math
 import os
@@ -9,13 +10,18 @@ import sys
 import pytest
 
 from vo_regular_bp import (
+    ContextGraph,
     DFA,
+    Edge,
+    WeightedDFA,
     all_of,
     count_accepted,
     forbidden_substring_acceptor,
     iter_accepted,
     meter_acceptor,
     positional_acceptor,
+    run_bp,
+    run_bp_exact,
     sample_accepted,
     true_acceptor,
 )
@@ -163,3 +169,90 @@ def test_count_validates_alphabet_length_and_limit():
         count_accepted(true_acceptor(), length=1, alphabet={"a": 1.0})
     with pytest.raises(ValueError, match="limit"):
         list(iter_accepted(true_acceptor(), length=1, alphabet="a", limit=-1))
+
+
+@pytest.mark.parametrize("length", range(7))
+def test_exact_bp_agrees_with_float_bp_for_unit_weights(length):
+    alphabet = ("a", "b", "c")
+    graph = ContextGraph({(): [Edge(symbol, 1, ()) for symbol in alphabet]}, validate=False)
+    acceptor = all_of(
+        forbidden_substring_acceptor([("a", "b"), ("c", "c")], alphabet=alphabet),
+        positional_acceptor(length, {0: ("a", "b")} if length else {}, alphabet=alphabet),
+        meter_acceptor([None, 0, None, 1, None, 0][:length], {"a": 0, "b": 1, "c": 0}),
+    )
+    result = run_bp_exact(graph, acceptor, length=length)
+    assert result.partition_function == run_bp(graph, acceptor, length=length).partition_function
+    assert result.partition_function == count_accepted(acceptor, length=length)
+    assert all(type(mass) is int for layer in result.betas for mass in layer.values())
+    assert all(type(edge.probability) is float for edge in graph.outgoing(()))
+
+
+def test_exact_bp_multiplies_rational_weights_through_nested_products():
+    class IntegerWeights(WeightedDFA):
+        def transition_weight(self, _state, symbol):
+            return {"a": 2, "b": 3}[symbol]
+
+    graph = ContextGraph.from_probabilities({(): {"a": Fraction(1, 3), "b": Fraction(2, 3)}})
+    first = WeightedDFA(
+        start_state=0, accept_states={0}, transition_func=lambda state, symbol: state,
+        transition_weights={0: {"a": Fraction(5, 7), "b": Fraction(1, 2)}},
+    )
+    second = IntegerWeights(start_state=0, accept_states={0}, transition_func=lambda state, symbol: state)
+    acceptor = all_of(first, all_of(second, forbidden_substring_acceptor([("a", "a")])))
+    result = run_bp_exact(graph, acceptor, length=2)
+    assert result.partition_function == Fraction(41, 21)
+    assert all(isinstance(mass, (int, Fraction)) for layer in result.betas for mass in layer.values())
+
+
+def test_exact_bp_preserves_probabilities_below_float_range_and_start_overrides():
+    tiny = Fraction(1, 2**1500)
+    graph = ContextGraph.from_probabilities({(): {"b": 1}, ("a",): {"a": tiny, "b": 1 - tiny}})
+    acceptor = positional_acceptor(2, {1: "a"})
+    result = run_bp_exact(graph, acceptor, length=1, start_context=["a"], start_acceptor_state=1)
+    assert result.start_state == (("a",), 1)
+    assert result.partition_function == tiny
+    assert graph.outgoing(("a",))[0].probability == 0.0
+    assert run_bp_exact(graph, _reject_all(), length=0).partition_function == 0
+
+
+def test_exact_bp_accepts_structural_context_models_and_large_integers():
+    class UnitGraph:
+        start_state = ()
+
+        def outgoing(self, context):
+            return (Edge("a", 1, context),)
+
+    weight = 2**1200
+    acceptor = WeightedDFA(
+        start_state=0, accept_states={0}, transition_func=lambda state, symbol: state,
+        transition_weight_func=lambda state, symbol: weight,
+    )
+    assert run_bp_exact(UnitGraph(), acceptor, length=2).partition_function == weight**2
+
+
+def test_zero_dfa_weights_ban_transitions_in_both_exact_modes():
+    graph = ContextGraph.from_probabilities({(): {"a": Fraction(1, 2), "b": Fraction(1, 2)}})
+    acceptor = WeightedDFA(
+        start_state=0, accept_states={0}, transition_func=lambda state, symbol: state,
+        transition_weight_func=lambda state, symbol: 0 if symbol == "a" else 2,
+    )
+    assert count_accepted(acceptor, length=2, alphabet="ab") == 1
+    assert run_bp_exact(graph, acceptor, length=2).partition_function == 1
+
+
+def test_exact_bp_rejects_float_probabilities_in_reached_context_rows():
+    graph = ContextGraph.from_probabilities({(): {"a": Fraction(1, 2), "b": 0.5}})
+    acceptor = positional_acceptor(1, {0: "a"})
+    with pytest.raises(TypeError, match="context probabilities"):
+        run_bp_exact(graph, acceptor, length=1)
+
+
+@pytest.mark.parametrize("weight", [0.0, 0.5, 1.0, float("nan")])
+def test_exact_bp_rejects_floats_in_dfa_and_product(weight):
+    graph = ContextGraph.from_probabilities({(): {"a": 1}})
+    acceptor = WeightedDFA(
+        start_state=0, accept_states={0}, transition_func=lambda state, symbol: state,
+        transition_weights={0: {"a": weight}},
+    )
+    with pytest.raises(TypeError, match="DFA transition weights"):
+        run_bp_exact(graph, all_of(true_acceptor(), acceptor), length=1)

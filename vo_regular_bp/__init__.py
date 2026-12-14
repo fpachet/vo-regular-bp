@@ -135,10 +135,12 @@ from .orbit_diagnostics import (
 from .padding import append_padding
 from .positional_bp import LazyBackoffContextModel, PositionalBPResult, run_positional_bp
 from .product_bp import (
+    ExactProductBPResult,
     MostProbableSequenceResult,
     ProductBPResult,
     most_probable_sequence,
     run_bp,
+    run_bp_exact,
     sample_exact,
 )
 
@@ -168,9 +170,11 @@ __all__ = [
     "LazyBackoffContextModel",
     "PositionalBPResult",
     "ProductBPResult",
+    "ExactProductBPResult",
     "MostProbableSequenceResult",
     "most_probable_sequence",
     "run_bp",
+    "run_bp_exact",
     "run_positional_bp",
     "sample_exact",
     # Library-facing order-stack backend.

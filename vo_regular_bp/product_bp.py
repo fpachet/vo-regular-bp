@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from fractions import Fraction
 import random
 import math
 from typing import Hashable, Iterable, Sequence
 
-from .acceptors import DFA, transition_weight as regular_transition_weight
-from .context import Context, ContextModel, Symbol, _as_context
+from .acceptors import DFA, _exact_weight_reader, transition_weight as regular_transition_weight
+from .context import Context, ContextGraph, ContextModel, Symbol, _as_context
 
 from ._numerics import NEG_INF, log_mass, log_sum, mass_from_log, relative_weights
 
 ProductState = tuple[Context, Hashable]
+ExactMass = int | Fraction
 
 
 @dataclass(frozen=True)
@@ -243,6 +245,18 @@ class ProductBPResult:
         return min(0.0, log_probability - self.log_partition_function)
 
 
+@dataclass
+class ExactProductBPResult:
+    """Integer or rational suffix masses indexed by time and product state."""
+
+    start_state: ProductState
+    betas: list[dict[ProductState, ExactMass]]
+
+    @property
+    def partition_function(self) -> ExactMass:
+        return self.betas[0][self.start_state]
+
+
 def _build_product_graph(
     graph: ContextModel,
     acceptor: DFA,
@@ -454,6 +468,68 @@ def run_bp(
         betas=betas,
         _log_betas=log_betas,
     )
+
+
+def run_bp_exact(
+    graph: ContextModel,
+    acceptor: DFA,
+    *,
+    length: int,
+    start_context: Iterable[Symbol] | Context | None = None,
+    start_acceptor_state: Hashable | None = None,
+) -> ExactProductBPResult:
+    """Compute exact fixed-horizon masses from integer or Fraction weights.
+
+    Context probabilities in reached rows and transition weights on legal DFA
+    edges must be nonnegative integers or Fractions. Floats raise TypeError.
+    """
+
+    if length < 0:
+        raise ValueError("length must be non-negative")
+
+    context0 = graph.start_state if start_context is None else _as_context(start_context)
+    acceptor0 = acceptor.start_state if start_acceptor_state is None else start_acceptor_state
+    start = (context0, acceptor0)
+    dfa_weight = _exact_weight_reader(acceptor)
+    next_state = acceptor.next_state
+    outgoing = graph.outgoing
+    if isinstance(graph, ContextGraph) and getattr(outgoing, "__func__", None) is ContextGraph.outgoing:
+        outgoing_weights = graph._exact_outgoing
+    else:
+        def outgoing_weights(context):
+            return ((edge.symbol, edge.probability, edge.next_state) for edge in outgoing(context))
+
+    betas: list[dict[ProductState, ExactMass]] = [{start: 0}]
+    rows: dict[ProductState, list[tuple[ProductState, ExactMass]]] = {}
+    for _ in range(length):
+        layer: dict[ProductState, ExactMass] = {}
+        for state in betas[-1]:
+            if state not in rows:
+                context, acceptor_state = state
+                row = []
+                for symbol, probability, next_context in outgoing_weights(context):
+                    if not isinstance(probability, (int, Fraction)):
+                        raise TypeError("exact context probabilities must be integers or Fractions")
+                    if probability < 0:
+                        raise ValueError(f"negative probability for context {context!r} and symbol {symbol!r}")
+                    child = next_state(acceptor_state, symbol)
+                    if child is None:
+                        continue
+                    weight = 1 if dfa_weight is None else dfa_weight(acceptor_state, symbol)
+                    if probability and weight:
+                        row.append(((next_context, child), probability * weight))
+                rows[state] = row
+            for child, _ in rows[state]:
+                layer[child] = 0
+        betas.append(layer)
+
+    for state in betas[-1]:
+        betas[-1][state] = 1 if acceptor.is_accepting(state[1]) else 0
+    for time in range(length - 1, -1, -1):
+        suffix_masses = betas[time + 1]
+        for state in betas[time]:
+            betas[time][state] = sum(weight * suffix_masses[child] for child, weight in rows[state])
+    return ExactProductBPResult(start_state=start, betas=betas)
 
 
 def sample_exact(
