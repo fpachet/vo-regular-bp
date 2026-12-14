@@ -120,9 +120,14 @@ def sample_accepted(
     if not total:
         raise ValueError("cannot sample because no sequence is accepted")
 
-    rank = _coerce_rng(rng).randrange(total)
+    generator = _coerce_rng(rng)
+    bits = total.bit_length()
+    rank = generator.getrandbits(bits)
+    while rank >= total:
+        rank = generator.getrandbits(bits)
     sequence = []
-    for suffix_counts in betas[1:]:
+    for time in range(1, length + 1):
+        suffix_counts = betas[time]
         for symbol, multiplicity in items:
             child = transition(state, symbol)
             if child is None:
@@ -132,6 +137,7 @@ def sample_accepted(
             if rank < block:
                 sequence.append(symbol)
                 state = child
+                # Each represented symbol occupies one copy of the suffix ranks.
                 rank %= suffix_count
                 break
             rank -= block
@@ -145,8 +151,11 @@ def iter_accepted(
 
     if length < 0:
         raise ValueError("length must be non-negative")
-    if limit is not None and limit < 0:
-        raise ValueError("limit must be non-negative")
+    if limit is not None:
+        if not isinstance(limit, int):
+            raise TypeError("limit must be an integer")
+        if limit < 0:
+            raise ValueError("limit must be non-negative")
     items = _alphabet_items(acceptor, alphabet)
     if limit == 0:
         return

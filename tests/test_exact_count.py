@@ -116,9 +116,9 @@ def test_sample_accepted_is_uniform():
 
 def test_sampling_resolves_unit_mass_next_to_large_multiplicity():
     class LastRank(random.Random):
-        def randrange(self, stop):
-            assert type(stop) is int and stop == 2**120 + 1
-            return stop - 1
+        def getrandbits(self, bits):
+            assert bits == 121
+            return 2**120
 
     options = dict(length=1, alphabet={"common": 2**120, "rare": 1})
     assert sample_accepted(true_acceptor(), rng=LastRank(), **options) == ("rare",)
@@ -169,6 +169,8 @@ def test_count_validates_alphabet_length_and_limit():
         count_accepted(true_acceptor(), length=1, alphabet={"a": 1.0})
     with pytest.raises(ValueError, match="limit"):
         list(iter_accepted(true_acceptor(), length=1, alphabet="a", limit=-1))
+    with pytest.raises(TypeError, match="limit"):
+        list(iter_accepted(true_acceptor(), length=1, alphabet="a", limit=1.5))
 
 
 @pytest.mark.parametrize("length", range(7))
