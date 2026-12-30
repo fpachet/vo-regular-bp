@@ -8,9 +8,12 @@ from vo_regular_bp import (
     ContextGraph,
     ConstraintSet,
     OrderStackModel,
+    analyze_policy_cycles,
+    analyze_stream_support,
     most_probable_sequence,
     prepare_constrained_order_stack,
     prepare_constrained_order_stack_plan,
+    prepare_stream_constraints,
     prepare_until_order_stack,
     run_bp,
 )
@@ -469,6 +472,22 @@ only at the explicit final stop position, so
 `prepare_until_end_order_stack(...)` can emit END without changing the default
 fixed-length behavior.
 
+## Rolling generation and forced cycles
+
+For ongoing generation, bind a regular plan, draw one symbol with
+`result.sample_next(rng=rng)`, advance the DFA and history once, then bind
+the plan again. The DFA state passed to `for_prefix` already accounts for
+any primer you want constrained.
+
+Use `prepared = prepare_stream_constraints(model, dfa, prefix=history)`
+for structural diagnosis. Add `prevent_forced_cycles=True` to exclude
+entrances to forced regions. `prepared.prepare_plan(length=6)` binds the
+effective DFA and start state. Call `analyze_policy_cycles(plan, prefix=history)`
+separately to inspect the plan's rolling support. For an explicit labelled
+graph, use `analyze_stream_support(edges)` directly. The
+[stream API reference](stream_cycles.md#public-api) covers reports, errors
+and limits. The [example](stream_cycles.md#use) shows the complete loop.
+
 ## Source Compression
 
 Exact source minimization is optional and semantics-preserving. Use it when you
@@ -609,6 +628,8 @@ filtering.
 
 ## Examples
 
+- [`examples/stream_cycles.py`](../examples/stream_cycles.py) compares
+  structural and policy cycles, preserves a finite tail and rolls a shared plan.
 - `examples/most_probable_sequence.py`: optimize and sample one fixed-horizon
   context graph with the same positional acceptor.
 - `examples/online_learning_backend.py`: immutable phrase additions, fresh

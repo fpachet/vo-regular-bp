@@ -374,6 +374,29 @@ The main result object reports `success_mass`, order-specific start masses,
 immutability requirements, and numerical limits are described in the
 [usage guide](docs/library_usage.md#cache-lifetime-and-numerical-range).
 
+### Forced cycles in rolling generation
+
+Use `prepare_stream_constraints` to diagnose forced repetition under a hard
+regular constraint. Pass `prevent_forced_cycles=True` to remove entrances
+before BP. Finite tails and repetitions with a route back to sustained
+choice remain legal. Check the policy separately at a fixed lookahead.
+
+```python
+import vo_regular_bp as bp
+
+model = bp.OrderStackModel.from_sequences(["sa", "aa", "sb", "bb", "bc", "cb"], max_order=1)
+stream = bp.prepare_stream_constraints(
+    model, bp.true_acceptor(), prefix="s", prevent_forced_cycles=True,
+)
+plan = stream.prepare_plan(length=3)
+report = bp.analyze_policy_cycles(plan, prefix="s")
+assert report.first_probabilities == {"b": 1.0}
+assert plan.for_prefix("s").sample_next(rng=7) == "b"
+```
+
+Ordinary sampling runs neither analysis. See the [API reference](docs/stream_cycles.md#public-api)
+and [rolling loop](docs/stream_cycles.md#use), or run `python examples/stream_cycles.py`.
+
 ### Public Constraint Backend
 
 `prepare_constrained_order_stack(...)` is the recommended library-facing entry

@@ -1,8 +1,9 @@
 """Constrained sampling and optimization for sparse variable-order models.
 
 The top-level package exports the stable library surface: generic product BP,
-Continuator-style order-stack backends, event adapters, constraint builders, and
-diagnostic helpers.  Lower-level modules remain importable for experiments, but
+Continuator-style order-stack backends, event adapters, constraint builders,
+and forced-cycle analysis and prevention for rolling generation.
+Lower-level modules remain importable for experiments, but
 external projects should prefer the names exported here.
 """
 
@@ -133,6 +134,7 @@ from .orbit_diagnostics import (
     regular_row_signature_stats,
 )
 from .padding import append_padding
+from .policy_cycles import PolicyCycleReport, analyze_policy_cycles
 from .positional_bp import LazyBackoffContextModel, PositionalBPResult, run_positional_bp
 from .product_bp import (
     ExactProductBPResult,
@@ -143,6 +145,13 @@ from .product_bp import (
     run_bp_exact,
     sample_exact,
 )
+from .stream_constraints import (
+    StreamConstraints,
+    StreamInfeasibleError,
+    StreamState,
+    prepare_stream_constraints,
+)
+from .stream_support import StreamSupport, analyze_stream_support
 
 __all__ = [
     "__version__",
@@ -211,6 +220,15 @@ __all__ = [
     "run_order_stack_bp",
     "run_order_stack_dfa_bp",
     "run_order_stack_masked_dfa_bp",
+    # Ongoing generation under stationary hard constraints.
+    "PolicyCycleReport",
+    "StreamConstraints",
+    "StreamInfeasibleError",
+    "StreamState",
+    "StreamSupport",
+    "analyze_policy_cycles",
+    "analyze_stream_support",
+    "prepare_stream_constraints",
     # Exact source graph minimization.
     "ExactQuotientStats",
     "exact_context_graph_quotient_stats",

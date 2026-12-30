@@ -184,10 +184,17 @@ class DenseForbiddenSubstringDFA(DFA):
         )
 
 
+def _stationary_dfa(**kwargs) -> DFA:
+    """Identify built-in pure callbacks without relying on a user-supplied name."""
+    dfa = DFA(**kwargs)
+    dfa._stationary_transition = dfa._transition_func
+    return dfa
+
+
 def true_acceptor(*, name: str = "true") -> DFA:
     """Accept every finite sequence over any alphabet."""
 
-    return DFA(
+    return _stationary_dfa(
         start_state=0,
         accept_states={0},
         states={0},
@@ -595,7 +602,7 @@ def forbidden_substring_acceptor(
     else:
         alphabet_set = None
 
-    return DFA(
+    return _stationary_dfa(
         start_state=(),
         accept_states=prefixes,
         transitions=transitions,

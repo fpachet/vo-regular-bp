@@ -328,6 +328,25 @@ class SingletonAvoidingBackoffPolicy:
             return self.acceptance_probability
         return 1.0 / (order + 1)
 
+    def _filtered_row(
+        self, row: OrderCandidateSet, skipped_symbol: Symbol | None,
+    ) -> tuple[tuple[StackEdge, ...], tuple[float, ...], tuple[float, ...] | None] | None:
+        """Apply the same skipped-label rule for sampling and support analysis."""
+        if (
+            self.suppress_skipped_symbol
+            and skipped_symbol is not None
+            and row.order >= self.min_singleton_order
+        ):
+            filtered = [
+                (edge, weight)
+                for edge, weight in zip(row.edges, row.weights)
+                if edge.symbol != skipped_symbol
+            ]
+            if not filtered:
+                return None
+            return tuple(e for e, _ in filtered), tuple(w for _, w in filtered), None
+        return row.edges, row.weights, row.cumulative_weights
+
     def choose(
         self,
         candidate_sets: list[OrderCandidateSet],
@@ -340,28 +359,13 @@ class SingletonAvoidingBackoffPolicy:
         candidate_counts = tuple(len(candidate.edges) for candidate in candidate_sets)
 
         for candidate_set in candidate_sets:
-            edges = candidate_set.edges
-            weights = candidate_set.weights
-            cumulative_weights = candidate_set.cumulative_weights
-
-            if (
-                self.suppress_skipped_symbol
-                and skipped_symbol is not None
-                and candidate_set.order >= self.min_singleton_order
-            ):
-                filtered = [
-                    (edge, weight)
-                    for edge, weight in zip(edges, weights)
-                    if edge.symbol != skipped_symbol
-                ]
-                if not filtered:
-                    suppressed = True
-                    continue
-                if len(filtered) < len(edges):
-                    suppressed = True
-                edges = tuple(edge for edge, _ in filtered)
-                weights = tuple(weight for _, weight in filtered)
-                cumulative_weights = None
+            filtered = self._filtered_row(candidate_set, skipped_symbol)
+            if filtered is None:
+                suppressed = True
+                continue
+            edges, weights, cumulative_weights = filtered
+            if len(edges) < len(candidate_set.edges):
+                suppressed = True
 
             if len(edges) == 1 and candidate_set.order >= self.min_singleton_order:
                 if rng.random() > self.singleton_acceptance_probability(candidate_set.order):
@@ -2228,6 +2232,26 @@ class RegularOrderStackBPResult:
     )
 
     _first_candidate_cache: dict = field(default_factory=dict, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        # A DFA prepared for a particular source product also binds its context.
+        validate = getattr(self.acceptor, "_validate_stream_binding", None)
+        if validate is not None:
+            validate(self.model, self.prefix, self.start_acceptor_state)
+
+    def sample_next(self, *, rng: random.Random | int | None = None) -> Symbol:
+        """Draw just the first decision of this horizon, consuming only its draws.
+
+        For rolling generation advance the DFA and history with this symbol
+        and bind the same plan again at position zero.
+        """
+        if self.length < 1:
+            raise ValueError("sample_next requires a positive horizon")
+        rows = self._candidate_sets(0, self.prefix, self.start_acceptor_state)
+        choice = self.policy.choose(rows, _coerce_rng(rng))
+        if choice is None:
+            raise ValueError("No order has positive constrained future mass.")
+        return choice.edge.symbol
 
     @property
     def context_state_count(self) -> int:

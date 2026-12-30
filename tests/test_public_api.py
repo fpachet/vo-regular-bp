@@ -16,6 +16,50 @@ def test_public_exports_resolve():
     assert not private
 
 
+def test_stream_api_preserves_primer_state_when_no_cut_is_needed():
+    assert {
+        "StreamConstraints", "StreamInfeasibleError", "StreamState", "StreamSupport",
+        "PolicyCycleReport", "prepare_stream_constraints", "analyze_stream_support",
+        "analyze_policy_cycles",
+    } <= set(vbp.__all__)
+    model = vbp.OrderStackModel.from_sequences(["sa", "aa", "sb", "bb", "bc", "cb"], max_order=1)
+    dfa = vbp.forbidden_substring_acceptor(["sa"])
+    q = dfa.next_state(dfa.start_state, "s")
+    assert q is not None and q != dfa.start_state
+    prepared = vbp.prepare_stream_constraints(
+        model, dfa, prefix="s", start_acceptor_state=q, prevent_forced_cycles=True,
+    )
+    assert isinstance(prepared, vbp.StreamConstraints)
+    assert isinstance(prepared.analysis, vbp.StreamSupport)
+    assert prepared.acceptor is dfa
+    policy = vbp.SingletonAvoidingBackoffPolicy()
+    plan = prepared.prepare_plan(length=3, policy=policy, minimize_source_graphs=True)
+    assert plan.model is model and plan.policy is policy
+    assert plan.start_acceptor_state == q
+    report = vbp.analyze_policy_cycles(plan, prefix="s")
+    assert isinstance(report, vbp.PolicyCycleReport)
+    assert report.first_probabilities == {"b": 1.0}
+    assert plan.for_prefix("s").sample_next(rng=7) == "b"
+    assert prepared.prepare_plan(length=3).backwards[1] is not plan.backwards[1]
+
+
+def test_stream_plan_preserves_protected_binding_across_rolling_decisions():
+    model = vbp.OrderStackModel.from_sequences(["sa", "aa", "sb", "bb", "bc", "cb"], max_order=1)
+    prepared = vbp.prepare_stream_constraints(
+        model, vbp.true_acceptor(), prefix="s", prevent_forced_cycles=True,
+    )
+    plan = prepared.prepare_plan(length=3)
+    assert plan.acceptor is prepared.acceptor
+    assert plan.start_acceptor_state is prepared.start_acceptor_state
+    assert prepared.analysis.forced
+    assert not vbp.analyze_policy_cycles(plan, prefix="s").analysis.forced
+    symbol = plan.for_prefix("s").sample_next(rng=7)
+    assert symbol == "b"
+    q = plan.acceptor.next_state(plan.start_acceptor_state, symbol)
+    assert q is not None
+    assert plan.for_prefix((symbol,), start_acceptor_state=q).sample_next(rng=7) in {"b", "c"}
+
+
 def test_public_symbolic_order_stack_backend_smoke():
     training = (60, 62, 64, 60, 65, 67, 60, 69, 72, 60, 62, 67, 72, 60)
     horizon = 4
