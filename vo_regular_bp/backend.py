@@ -32,6 +32,7 @@ from .order_stack_bp import (
     run_order_stack_masked_dfa_bp,
 )
 from .positional_bp import AllowedForbiddenSymbols
+from .shared_backoff import SharedBackoffPlan, SharedBackoffPolicy, SharedBackoffResult
 from ._numerics import NEG_INF, log_sum, relative_weights
 
 
@@ -270,10 +271,26 @@ class ConstrainedOrderStackBackend:
     advanced inspection, but regular users should prefer this stable wrapper.
     """
 
-    result: OrderStackBPResult | RegularOrderStackBPResult
+    result: OrderStackBPResult | RegularOrderStackBPResult | SharedBackoffResult
 
     @property
     def diagnostics(self) -> BackendDiagnostics:
+        if isinstance(self.result, SharedBackoffResult):
+            result = self.result
+            plan = result.plan
+            regular = plan.acceptor is not None
+            return BackendDiagnostics(
+                backend=plan.policy.policy_name + ("_regular" if regular else "_positional"),
+                length=result.length,
+                max_order=result.model.max_order,
+                context_states=len(plan.graph.ids),
+                context_edges=sum(map(len, plan.graph.targets)),
+                regular_product_states=len(plan.transitions) if regular else None,
+                regular_product_states_time_indexed=sum(map(len, plan.log_betas)) if regular else None,
+                success_mass=result.success_mass,
+                start_order_masses=result.start_order_masses(),
+                start_log_order_masses=result.start_log_order_masses(),
+            )
         is_regular = isinstance(self.result, RegularOrderStackBPResult)
         virtual_diagnostics = _virtual_model_diagnostics(self.result.model)
         virtual_outgoing_diagnostics = _virtual_graph_outgoing_diagnostics(
@@ -441,7 +458,7 @@ class ConstrainedOrderStackPlan:
     cheap and returns the existing prefix-bound backend wrapper.
     """
 
-    plan: OrderStackBPPlan | RegularOrderStackBPPlan
+    plan: OrderStackBPPlan | RegularOrderStackBPPlan | SharedBackoffPlan
 
     @property
     def length(self) -> int:
@@ -449,6 +466,8 @@ class ConstrainedOrderStackPlan:
 
     @property
     def is_regular(self) -> bool:
+        if isinstance(self.plan, SharedBackoffPlan):
+            return self.plan.acceptor is not None
         return isinstance(self.plan, RegularOrderStackBPPlan)
 
     def for_prefix(self, prefix: Sequence[Symbol]) -> ConstrainedOrderStackBackend:
@@ -519,6 +538,10 @@ class ConstrainedOrderStackSupportPlan:
             if soft_start_acceptor_state is None
             else soft_start_acceptor_state
         )
+        if isinstance(lower_plan, SharedBackoffPlan):
+            return ConstrainedOrderStackBackend(lower_plan.with_soft_acceptor(
+                soft_acceptor, prefix=prefix, start_acceptor_state=soft0,
+            ))
         if isinstance(lower_plan, RegularOrderStackBPPlan):
             soft_plan = lower_plan.with_soft_acceptor(
                 soft_acceptor,
@@ -629,12 +652,12 @@ def run_constrained_order_stack(
     *,
     length: int,
     prefix: Sequence[Symbol],
-    policy: OrderPolicy | None = None,
+    policy: OrderPolicy | SharedBackoffPolicy | None = None,
     alphabet: Iterable[Symbol] | None = None,
     prefer_dense_forbidden: bool = True,
     allowed_forbidden_symbols: AllowedForbiddenSymbols | None = None,
     minimize_source_graphs: bool = False,
-) -> OrderStackBPResult | RegularOrderStackBPResult:
+) -> OrderStackBPResult | RegularOrderStackBPResult | SharedBackoffResult:
     """Run constrained order-stack BP through the public constraint API.
 
     Purely positional constraints use the positional order-stack backend.  Any
@@ -642,6 +665,13 @@ def run_constrained_order_stack(
     as masks instead of being folded into the DFA state.
     """
 
+    if isinstance(policy, SharedBackoffPolicy):
+        return prepare_constrained_order_stack_plan(
+            model, constraints, length=length, policy=policy, alphabet=alphabet,
+            prefer_dense_forbidden=prefer_dense_forbidden,
+            allowed_forbidden_symbols=allowed_forbidden_symbols,
+            minimize_source_graphs=minimize_source_graphs,
+        ).for_prefix(prefix).result
     compiled = compile_constraints(
         constraints,
         length=length,
@@ -675,7 +705,7 @@ def prepare_constrained_order_stack_plan(
     constraints: ConstraintSet | None = None,
     *,
     length: int,
-    policy: OrderPolicy | None = None,
+    policy: OrderPolicy | SharedBackoffPolicy | None = None,
     alphabet: Iterable[Symbol] | None = None,
     prefer_dense_forbidden: bool = True,
     allowed_forbidden_symbols: AllowedForbiddenSymbols | None = None,
@@ -689,6 +719,13 @@ def prepare_constrained_order_stack_plan(
         alphabet=tuple(model.alphabet if alphabet is None else alphabet),
         prefer_dense_forbidden=prefer_dense_forbidden,
     )
+    if isinstance(policy, SharedBackoffPolicy):
+        if minimize_source_graphs:
+            raise ValueError("fixed-order graph minimization cannot be used with shared backoff")
+        return ConstrainedOrderStackPlan(SharedBackoffPlan(
+            model, compiled, length=length, policy=policy,
+            allowed_forbidden_symbols=allowed_forbidden_symbols,
+        ))
     if compiled.regular_acceptor is None:
         return ConstrainedOrderStackPlan(
             prepare_order_stack_bp(
@@ -718,7 +755,7 @@ def prepare_constrained_order_stack_support_plan(
     constraints: ConstraintSet | None = None,
     *,
     length: int,
-    policy: OrderPolicy | None = None,
+    policy: OrderPolicy | SharedBackoffPolicy | None = None,
     alphabet: Iterable[Symbol] | None = None,
     prefer_dense_forbidden: bool = True,
     allowed_forbidden_symbols: AllowedForbiddenSymbols | None = None,
@@ -746,7 +783,7 @@ def prepare_constrained_order_stack(
     *,
     length: int,
     prefix: Sequence[Symbol],
-    policy: OrderPolicy | None = None,
+    policy: OrderPolicy | SharedBackoffPolicy | None = None,
     alphabet: Iterable[Symbol] | None = None,
     prefer_dense_forbidden: bool = True,
     allowed_forbidden_symbols: AllowedForbiddenSymbols | None = None,
@@ -790,7 +827,7 @@ def prepare_constrained_order_stack_plan_from_sequences(
     *,
     max_order: int,
     length: int,
-    policy: OrderPolicy | None = None,
+    policy: OrderPolicy | SharedBackoffPolicy | None = None,
     start_symbol: Symbol | None = None,
     end_symbol: Symbol | None = None,
     alphabet: Iterable[Symbol] | None = None,
@@ -822,7 +859,7 @@ def prepare_constrained_order_stack_support_plan_from_sequences(
     *,
     max_order: int,
     length: int,
-    policy: OrderPolicy | None = None,
+    policy: OrderPolicy | SharedBackoffPolicy | None = None,
     start_symbol: Symbol | None = None,
     end_symbol: Symbol | None = None,
     alphabet: Iterable[Symbol] | None = None,
@@ -869,6 +906,8 @@ def prepare_until_order_stack(
     indicator is available.
     """
 
+    if isinstance(policy, SharedBackoffPolicy):
+        raise TypeError("shared backoff requires a fixed horizon")
     if min_length < 1:
         raise ValueError("min_length must be at least 1")
     if max_length < min_length:
@@ -1000,7 +1039,7 @@ def prepare_constrained_order_stack_from_sequences(
     max_order: int,
     length: int,
     prefix: Sequence[Symbol],
-    policy: OrderPolicy | None = None,
+    policy: OrderPolicy | SharedBackoffPolicy | None = None,
     start_symbol: Symbol | None = None,
     end_symbol: Symbol | None = None,
     alphabet: Iterable[Symbol] | None = None,

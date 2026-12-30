@@ -374,6 +374,30 @@ The main result object reports `success_mass`, order-specific start masses,
 immutability requirements, and numerical limits are described in the
 [usage guide](docs/library_usage.md#cache-lifetime-and-numerical-range).
 
+### Shared backoff under constraints
+
+The original order stack evaluates each cutoff in its own graph. The
+fixed-horizon backend also accepts `SharedBackoffPolicy("local")` and
+`SharedBackoffPolicy("fixed")`. Both retain the longest useful history after
+each emission and include singleton decisions in the backward calculation.
+
+```python
+import vo_regular_bp as bp
+
+model = bp.OrderStackModel.from_sequences(["ABCDXY", "ABJDEFG", "QQDEFG"], max_order=2)
+for mode in ("local", "fixed"):
+    backend = bp.prepare_constrained_order_stack(
+        model, bp.ConstraintSet(positional={2: {"E"}}),
+        length=5, prefix="AB", policy=bp.SharedBackoffPolicy(mode),
+    )
+    print(mode, backend.result.conditional_probability("CDEFG"))  # 6/13, 4/11
+```
+
+Local mode counts successors that can complete the request. Fixed mode counts
+learned successors before conditioning, so a request can have zero mass even
+when a lower-order continuation exists. See the [semantics and API](docs/shared_backoff.md)
+and [Bach and Continuator comparison](reports/shared_backoff.md).
+
 ### Forced cycles in rolling generation
 
 Use `prepare_stream_constraints` to diagnose forced repetition under a hard
@@ -710,7 +734,9 @@ single fixed stochastic source conditioned on a regular language:
 P_source(x | x in L(A))
 ```
 
-The order-stack path is exact for a different object: a constrained generation
-policy that prefers higher orders when they have positive feasible future mass
-and backs off only when needed. Its `success_mass` is therefore a policy success
-indicator/mass, not the partition function of one fixed source graph.
+The original order stack implements a sequential constrained policy. Its
+lookahead asks whether the current graph admits a completion. Subsequent
+forward choices may switch graphs. The shared modes instead integrate order
+decisions into one backward table. For all these backends, `success_mass`
+indicates feasibility. The shared result exposes its separate normalizer as
+`partition_function` and `log_partition_function`.

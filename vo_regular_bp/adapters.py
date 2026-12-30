@@ -16,6 +16,7 @@ from .backend import (
 from .constraints import ConstraintSet
 from .context import Symbol
 from .order_stack_bp import OrderPolicy, OrderStackModel
+from .shared_backoff import SharedBackoffPolicy
 
 
 EventT = TypeVar("EventT")
@@ -185,7 +186,7 @@ def prepare_constrained_order_stack_from_events(
     max_order: int,
     length: int,
     prefix: Sequence[EventT],
-    policy: OrderPolicy | None = None,
+    policy: OrderPolicy | SharedBackoffPolicy | None = None,
     start_event: EventT | None = None,
     end_event: EventT | None = None,
     alphabet: Iterable[Symbol] | None = None,
@@ -217,7 +218,7 @@ def prepare_constrained_order_stack_plan_from_events(
     codec: EventCodec[EventT],
     max_order: int,
     length: int,
-    policy: OrderPolicy | None = None,
+    policy: OrderPolicy | SharedBackoffPolicy | None = None,
     start_event: EventT | None = None,
     end_event: EventT | None = None,
     alphabet: Iterable[Symbol] | None = None,

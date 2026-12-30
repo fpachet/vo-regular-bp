@@ -26,6 +26,7 @@ from .constraint_builders import (
 from .constraints import ConstraintSet
 from .context import Symbol
 from .order_stack_bp import OrderPolicy, SingletonAvoidingBackoffPolicy
+from .shared_backoff import SharedBackoffPolicy
 
 
 EventT = TypeVar("EventT")
@@ -42,7 +43,7 @@ def prepare_continuation_backend(
     symbol_to_event: Mapping[Symbol, EventT] | Callable[[Symbol], EventT] | None = None,
     infer_decoder: bool = True,
     strict_decoder: bool = True,
-    policy: OrderPolicy | None = None,
+    policy: OrderPolicy | SharedBackoffPolicy | None = None,
     start_event: EventT | None = None,
     end_event: EventT | None = None,
     alphabet: Iterable[Symbol] | None = None,
@@ -99,7 +100,7 @@ def prepare_continuation_plan(
     symbol_to_event: Mapping[Symbol, EventT] | Callable[[Symbol], EventT] | None = None,
     infer_decoder: bool = True,
     strict_decoder: bool = True,
-    policy: OrderPolicy | None = None,
+    policy: OrderPolicy | SharedBackoffPolicy | None = None,
     start_event: EventT | None = None,
     end_event: EventT | None = None,
     alphabet: Iterable[Symbol] | None = None,

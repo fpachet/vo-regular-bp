@@ -617,11 +617,16 @@ minimization and is not enabled by default.
 `run_bp(...)` samples exactly from one probabilistic context graph conditioned
 on the supplied regular language.
 
-The order-stack backend implements a Continuator-style generation policy over
+The default order-stack backend implements a Continuator-style generation policy over
 separate fixed-order graphs. It computes exact feasible future mass for each
 order and samples exactly from the distribution induced by the chosen
 `OrderPolicy`. It should not be described as conditioning one single stochastic
 source unless the caller has explicitly made that modeling choice.
+
+The [shared backoff policies](shared_backoff.md) use a single suffix state.
+Fixed mode conditions the learned singleton policy on acceptance. Local mode
+also uses the constraint to decide which rows are singletons and which are
+unusable. Both expose posterior probabilities of sequences and order traces.
 
 No high-level backend uses beam search, heuristic pruning, or approximate
 filtering.

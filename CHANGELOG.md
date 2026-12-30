@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added opt-in [shared singleton backoff](docs/shared_backoff.md) for fixed
+  horizons with positional and regular constraints. The existing independent
+  order stack remains the default.
 - Added [forced-cycle analysis and prevention](docs/stream_cycles.md) for
   rolling order-stack generation. `prepare_stream_constraints` can exclude
   forced regions before BP while preserving finite tails. Use

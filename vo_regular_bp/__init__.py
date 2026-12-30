@@ -145,6 +145,7 @@ from .product_bp import (
     run_bp_exact,
     sample_exact,
 )
+from .shared_backoff import SharedBackoffPlan, SharedBackoffPolicy, SharedBackoffResult
 from .stream_constraints import (
     StreamConstraints,
     StreamInfeasibleError,
@@ -198,6 +199,9 @@ __all__ = [
     "OrderStackBPPlan",
     "OrderStackBPResult",
     "OrderStackModel",
+    "SharedBackoffPolicy",
+    "SharedBackoffPlan",
+    "SharedBackoffResult",
     "RegularOrderStackBPPlan",
     "RegularOrderStackBPResult",
     "SingletonAvoidingBackoffPolicy",
