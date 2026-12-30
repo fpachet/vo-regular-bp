@@ -29,6 +29,48 @@ assert 0 < joint <= posterior
 | `SharedBackoffPolicy("fixed")` | Count learned successors before masks, acceptor and horizon | Condition one fixed stochastic generator on acceptance |
 | `SharedBackoffPolicy("local")` | Count successors with a positive shared future, bypass empty rows for free | Normalize a constraint-dependent joint distribution over symbols and order choices |
 
+## Continuator API
+
+`prepare_continuation_backend` and `prepare_continuation_plan` accept
+`policy=None` or an explicit policy. With graph minimization off, omitting
+the policy selects the immutable `bp.DEFAULT_CONTINUATOR_POLICY`, equal to
+`bp.SharedBackoffPolicy("fixed", escape_probability=0.02)`. This changes
+seeded outputs. To reproduce earlier runs, pass
+`policy=bp.SingletonAvoidingBackoffPolicy()`. The lower-level order-stack
+and event entry points retain their previous defaults.
+
+```python
+import vo_regular_bp as bp
+
+plan = bp.prepare_continuation_plan(
+    ["ABC", "ABJ", "QBE"], max_order=2, horizon=1,
+    constraints=bp.ConstraintSet(positional={0: {"E"}}),
+)
+events = plan.for_prefix("AB")
+assert events.sample_events(rng=0) == ("E",)
+symbols, trace = events.backend.sample_with_trace(rng=0)
+assert trace[0].escaped_orders == (2,)
+assert trace[0].skipped_orders == ()
+assert abs(events.backend.result.partition_function - 0.02 / 3) < 1e-12
+```
+
+The reusable plan encodes the supplied event history in `for_prefix`.
+The one-shot helper accepts the same options plus `prefix=`. Both require
+a nonempty history. The wrapper's `backend` exposes the underlying symbol
+sampler. Its diagnostics identify the policy and constraint family, for
+example `shared_fixed_positional` or `shared_fixed_regular`.
+
+Graph minimization requires the independent stack. With
+`minimize_source_graphs=True` and no explicit policy the helpers retain
+the previous singleton stack. An explicit shared policy with that flag
+raises `ValueError`. For an already trained `OrderStackModel`, pass
+`policy=bp.DEFAULT_CONTINUATOR_POLICY` directly to
+`prepare_constrained_order_stack_plan`. Include the policy and its escape
+probability in cache keys. Changing policy requires a new plan, while the
+training counts can be reused.
+
+### Alternative singleton priors
+
 The singleton prior is configurable. For deterministic longest feasible
 selection on the shared graph, use
 
@@ -48,7 +90,7 @@ skip the row when only Z permits completion.
 ### Optional escape from multi-successor rows
 
 ```python
-fixed = bp.SharedBackoffPolicy("fixed", escape_probability=0.01)
+fixed = bp.SharedBackoffPolicy("fixed", escape_probability=0.02)
 ```
 
 In fixed mode, each visited row above order one with at least two distinct

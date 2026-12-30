@@ -14,9 +14,9 @@ from .adapters import (
     EventCodec,
     EventOrderStackBackend,
     EventOrderStackPlan,
-    infer_symbol_to_event as infer_symbol_decoder,
     prepare_constrained_order_stack_plan_from_events,
 )
+from .adapters import infer_symbol_to_event as infer_symbol_decoder
 from .constraint_builders import (
     cumulative_meter,
     final_pitch_class,
@@ -25,11 +25,22 @@ from .constraint_builders import (
 )
 from .constraints import ConstraintSet
 from .context import Symbol
-from .order_stack_bp import OrderPolicy, SingletonAvoidingBackoffPolicy
+from .order_stack_bp import OrderPolicy
 from .shared_backoff import SharedBackoffPolicy
 
-
 EventT = TypeVar("EventT")
+
+# Frozen, so the facade and external adapters can share this preset safely.
+DEFAULT_CONTINUATOR_POLICY = SharedBackoffPolicy("fixed", escape_probability=0.02)
+
+
+def _continuation_policy(policy, minimize_source_graphs):
+    if policy is not None:
+        return policy
+    # Minimization requires the independent fixed-order graphs.
+    if minimize_source_graphs:
+        return DEFAULT_CONTINUATOR_POLICY.singleton
+    return DEFAULT_CONTINUATOR_POLICY
 
 
 def prepare_continuation_backend(
@@ -56,7 +67,9 @@ def prepare_continuation_backend(
     ``event_to_symbol`` maps those events to hashable symbols consumed by the
     backend.  If no explicit ``symbol_to_event`` decoder is supplied, the
     function can infer one from the training material when symbols identify
-    unique events.
+    unique events. The default is fixed shared backoff with a 2% escape
+    probability. Requesting graph minimization selects the independent
+    singleton stack unless an explicit policy is supplied.
     """
 
     if horizon < 0:
@@ -72,15 +85,13 @@ def prepare_continuation_backend(
         infer_decoder=infer_decoder,
         strict_decoder=strict_decoder,
     )
-    active_policy = policy if policy is not None else SingletonAvoidingBackoffPolicy()
-
     plan = prepare_constrained_order_stack_plan_from_events(
         material,
         constraints,
         codec=codec,
         max_order=max_order,
         length=horizon,
-        policy=active_policy,
+        policy=_continuation_policy(policy, minimize_source_graphs),
         start_event=start_event,
         end_event=end_event,
         alphabet=alphabet,
@@ -107,7 +118,11 @@ def prepare_continuation_plan(
     prefer_dense_forbidden: bool = True,
     minimize_source_graphs: bool = False,
 ) -> EventOrderStackPlan[EventT]:
-    """Prepare a reusable Continuator-shaped plan without binding a prefix."""
+    """Prepare a reusable plan with the same defaults as prepare_continuation_backend.
+
+    Bind a nonempty prefix with ``plan.for_prefix(prefix)``. The default
+    fixed source includes a 2% escape prior at multi-successor contexts.
+    """
 
     if horizon < 0:
         raise ValueError("horizon must be non-negative")
@@ -120,15 +135,13 @@ def prepare_continuation_plan(
         infer_decoder=infer_decoder,
         strict_decoder=strict_decoder,
     )
-    active_policy = policy if policy is not None else SingletonAvoidingBackoffPolicy()
-
     return prepare_constrained_order_stack_plan_from_events(
         material,
         constraints,
         codec=codec,
         max_order=max_order,
         length=horizon,
-        policy=active_policy,
+        policy=_continuation_policy(policy, minimize_source_graphs),
         start_event=start_event,
         end_event=end_event,
         alphabet=alphabet,

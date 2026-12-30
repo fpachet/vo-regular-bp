@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from pathlib import Path
-import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vo_regular_bp import (  # noqa: E402
+from vo_regular_bp import (
+    DEFAULT_CONTINUATOR_POLICY,
     combine_constraints,
     duration_total_constraint,
     final_pitch_class_constraint,
@@ -56,7 +57,8 @@ backend = prepare_continuation_backend(
     [training],
     prefix=(NoteEvent(60, 1),),
     horizon=2,
-    max_order=1,
+    max_order=2,
+    policy=DEFAULT_CONTINUATOR_POLICY,  # Also used when policy is omitted.
     constraints=constraints,
     event_to_symbol=lambda note: (note.pitch, note.duration),
 )

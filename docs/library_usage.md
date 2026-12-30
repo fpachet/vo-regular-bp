@@ -7,6 +7,7 @@ package:
 from vo_regular_bp import (
     ContextGraph,
     ConstraintSet,
+    DEFAULT_CONTINUATOR_POLICY,
     OrderStackModel,
     analyze_policy_cycles,
     analyze_stream_support,
@@ -64,7 +65,10 @@ Continuator package.
 
 Use `prepare_continuation_plan(...)` for Continuator-like integrations that make
 many repeated calls with different prefixes but the same training material,
-horizon, and constraints.
+horizon, and constraints. Both Continuator entry points use
+`DEFAULT_CONTINUATOR_POLICY`, a fixed source with a 2% multi-successor escape
+prior. See [the Continuator API](shared_backoff.md#continuator-api) for
+overrides, graph minimization, trace inspection and migration.
 
 For the lower-level exact product-BP engine, use `ContextGraph`, DFA helpers,
 and `run_bp(...)`.
@@ -239,7 +243,9 @@ plan_cache.clear()
 backend_cache.clear()
 
 # On the next request, prepare with the new model, then cache as usual:
-plan = prepare_constrained_order_stack_plan(model, constraints, length=64)
+plan = prepare_constrained_order_stack_plan(
+    model, constraints, length=64, policy=DEFAULT_CONTINUATOR_POLICY,
+)
 sample = plan.for_prefix(prefix_symbols).sample(rng=123)
 ```
 
@@ -617,14 +623,15 @@ minimization and is not enabled by default.
 `run_bp(...)` samples exactly from one probabilistic context graph conditioned
 on the supplied regular language.
 
-The default order-stack backend implements a Continuator-style generation policy over
+The general order-stack backend defaults to a sequential generation policy over
 separate fixed-order graphs. It computes exact feasible future mass for each
 order and samples exactly from the distribution induced by the chosen
 `OrderPolicy`. It should not be described as conditioning one single stochastic
 source unless the caller has explicitly made that modeling choice.
 
 The [shared backoff policies](shared_backoff.md) use a single suffix state.
-Fixed mode conditions the learned singleton policy on acceptance. Local mode
+Fixed mode conditions the learned singleton and escape decisions on acceptance.
+The two Continuator helpers default to this mode. Local mode
 also uses the constraint to decide which rows are singletons and which are
 unusable. Both expose posterior probabilities of sequences and order traces.
 

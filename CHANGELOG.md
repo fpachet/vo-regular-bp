@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Changed the default of `prepare_continuation_backend` and
+  `prepare_continuation_plan` to `DEFAULT_CONTINUATOR_POLICY` (fixed shared
+  backoff with 2% escape). Pass `SingletonAvoidingBackoffPolicy()` for the
+  previous behavior. Graph minimization keeps the independent stack.
+  See the [migration example](docs/shared_backoff.md#continuator-api).
 - Added opt-in [shared singleton backoff](docs/shared_backoff.md) for fixed
   horizons with positional and regular constraints. The existing independent
   order stack remains the default.

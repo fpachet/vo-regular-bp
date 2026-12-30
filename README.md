@@ -5,6 +5,11 @@ sparse variable-order context models, with support for positional masks, meter
 constraints, forbidden-substring constraints, and reusable order-stack
 backends.
 
+For Continuator generation, `prepare_continuation_backend` and
+`prepare_continuation_plan` now use fixed shared backoff with a 2% escape
+probability. See [policy selection and migration](docs/shared_backoff.md#continuator-api)
+and the [comparison with the other two approaches](reports/escape.md).
+
 For fixed-horizon context models, `most_probable_sequence(...)` complements
 partition computation and conditional sampling with optimization over the same
 weighted constraints. It returns a maximizing sequence and its unnormalized
@@ -396,9 +401,10 @@ for mode in ("local", "fixed"):
 Local mode counts successors that can complete the request. Fixed mode counts
 learned successors before conditioning, so a request can have zero mass even
 when a lower-order continuation exists. To keep such paths available, use
-`SharedBackoffPolicy("fixed", escape_probability=0.01)`. This gives each
-multi-successor row above order one a 1% prior chance to back off. The
-default is zero. See the [semantics and API](docs/shared_backoff.md),
+`SharedBackoffPolicy("fixed", escape_probability=0.02)`. This gives each
+multi-successor row above order one a 2% prior chance to back off.
+Constructing `SharedBackoffPolicy("fixed")` directly keeps zero escape.
+See the [semantics and API](docs/shared_backoff.md),
 [initial comparison](reports/shared_backoff.md) and
 [escape experiments and timings](reports/escape.md).
 
@@ -661,10 +667,12 @@ print(generated.events)
 print(backend.diagnostics.as_dict())
 ```
 
-The facade defaults to `SingletonAvoidingBackoffPolicy`, matching the
-Continuator-style policy-backoff interpretation. Pass `policy=...` to use a
-different order-selection policy. See `examples/continuator_style_backend.py`
-for a complete dependency-free example.
+The facade uses `DEFAULT_CONTINUATOR_POLICY` for both entry points. Pass
+`policy=SingletonAvoidingBackoffPolicy()` to reproduce the earlier independent
+stack or `policy=SharedBackoffPolicy("local")` for constraint-dependent
+backoff. When `minimize_source_graphs=True`, omitting the policy selects
+the independent stack. The general order-stack and event APIs keep their
+existing defaults. See the [runnable example](examples/continuator_style_backend.py).
 
 When making many calls with the same training material, horizon, and constraints,
 use `prepare_continuation_plan(...)` once and bind each prefix later:

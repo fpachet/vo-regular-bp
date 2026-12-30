@@ -94,7 +94,10 @@ def main():
         )
     elif args.mode == "fixed":
         model.policy = bp.SharedBackoffPolicy("fixed", escape_probability=args.escape)
-    elif args.mode != "stack":
+    elif args.mode == "stack":
+        # Pin the original control regardless of the installed adapter default.
+        model.policy = bp.SingletonAvoidingBackoffPolicy()
+    else:
         model.policy = bp.SharedBackoffPolicy(args.mode)
     # Repeat training on the same encoded material in a fresh adapter. Include
     # lazy count construction, exclude extraction and the overlap index.

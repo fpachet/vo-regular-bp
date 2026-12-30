@@ -81,6 +81,7 @@ from .constraint_builders import (
     padded_duration_total,
 )
 from .continuator import (
+    DEFAULT_CONTINUATOR_POLICY,
     duration_total_constraint,
     final_pitch_class_constraint,
     meter_cycle_constraint,
@@ -272,6 +273,7 @@ __all__ = [
     "meter_pattern",
     "padded_duration_total",
     # Event and Continuator-style adapters.
+    "DEFAULT_CONTINUATOR_POLICY",
     "EventCodec",
     "EventOrderStackBackend",
     "EventOrderStackPlan",
