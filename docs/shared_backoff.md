@@ -38,11 +38,33 @@ longest = bp.SharedBackoffPolicy(
 )
 ```
 
-Setting the same prior to one in fixed mode always accepts the longest learned
-row. A fixed source can have zero accepting mass even when a lower-order path
-exists. For instance, if a learned row offers X and Y, neither singleton
+With the default zero escape probability, setting the same prior to one in
+fixed mode always accepts the longest learned row. A fixed source can have
+zero accepting mass even when a lower-order path exists. For instance,
+if a learned row offers X and Y, neither singleton
 avoidance nor conditioning can give that row a transition to Z. Local mode can
 skip the row when only Z permits completion.
+
+### Optional escape from multi-successor rows
+
+```python
+fixed = bp.SharedBackoffPolicy("fixed", escape_probability=0.01)
+```
+
+In fixed mode, each visited row above order one with at least two distinct
+successors after singleton suppression can pass probability ε to the next
+shorter row. It emits from its own distribution with probability 1−ε.
+Escaping consumes no symbol, adds no suppression and preserves an earlier
+singleton block. Several successive escapes are possible. Order one is
+terminal. ε must lie in [0, 1], with zero preserving the previous rule.
+Only fixed mode supports a nonzero ε.
+
+For example, train on `ABC`, `ABJ` and `QBE`. From `AB`, order two
+assigns equal probability to C and J. Order one assigns 1/3 to each of
+C, J and E. Then P(E) = ε/3 and P(C) = P(J) = (1−ε)/2 + ε/3. With E
+compulsory and ε positive, the posterior escape probability is one. With
+the default singleton rule, any path supported by order one has positive
+source mass for ε > 0. Constraints and boundaries still apply.
 
 ## Recurrence and trace semantics
 
@@ -61,14 +83,16 @@ DFA and history unchanged.
 
 Scan rows from longest to shortest. A decision consists of zero or more
 declines followed by an emission. After a declined singleton, suppress its
-label at eligible intermediate orders if configured. A further decline replaces
-the skipped label. Empty rows leave it unchanged. The final order-one fallback
+label at eligible intermediate orders if configured. Declining a second
+singleton replaces the skipped label. Empty rows leave it unchanged.
+The final order-one fallback
 keeps all labels. Normalize counts after this source-level suppression and
 before applying any constraint. Call the resulting distribution `r`.
 
 In fixed mode count the labels with positive `r`. In local mode also require
-positive `u`. Skip empty rows, accept a multi-label row with probability one
-and accept an eligible singleton with prior `a = 1/(k+1)` by default. Multiply
+positive `u`. Skip empty rows. Above order one, accept a multi-label row
+with probability 1−ε in fixed mode or one in local mode. Accept an eligible
+singleton with prior `a = 1/(k+1)` by default. Multiply
 the probabilities of all decisions along a branch to obtain `p(branch)`.
 Only declining continues to the next row.
 
@@ -104,10 +128,12 @@ these constrained values.
   symbols before the current skip scan. An order can be viable but receive
   zero selection probability. In fixed mode a declined learned singleton
   can itself be infeasible, so it may occur only in `skipped_orders`.
+  `escaped_orders` lists the multi-successor rows passed over in that step.
 - Positional plans precompute compact log tables for all prefixes. DFA plans
-  expand reachable states on binding a prefix and reuse solved cells. Both
-  modes share the same numerical code, retaining separate order contributions
-  for posterior draws. Runtime depends on the number of row entries scanned
+  expand reachable states on binding a prefix and reuse solved cells. Fixed
+  positional plans sum the prior contributions for each symbol once per
+  context. The posterior draw keeps separate contributions for each order.
+  Runtime depends on the number of row entries scanned
   over time-indexed states. Broad lower orders can make the union graph larger
   than an individual cutoff graph.
 - Use `prepare_constrained_order_stack`, its plan and sequence variants,
@@ -117,5 +143,6 @@ these constrained values.
   do not implement shared policies. Reserve order one as the fallback.
   Use deterministic masks and acceptors for the lifetime of a plan.
 
-See [the comparison report](../reports/shared_backoff.md) and
+See [the comparison report](../reports/shared_backoff.md),
+[escape experiments and timings](../reports/escape.md) and
 [the rational enumeration tests](../tests/test_shared_backoff.py).

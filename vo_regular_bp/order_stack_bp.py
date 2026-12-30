@@ -406,6 +406,7 @@ class OrderSampleStep:
     skipped_symbol: Symbol | None = None
     accepted_singleton: bool = False
     suppressed_skipped_symbol: bool = False
+    escaped_orders: tuple[int, ...] = ()
 
 
 class OrderStackModel:

@@ -11,17 +11,18 @@ import pytest
 import vo_regular_bp as bp
 
 
-def policy(mode, probability=None, suppress=True):
+def policy(mode, probability=None, suppress=True, escape=0.0):
     return bp.SharedBackoffPolicy(
         mode,
         bp.SingletonAvoidingBackoffPolicy(
             acceptance_probability=probability,
             suppress_skipped_symbol=suppress,
         ),
+        escape_probability=escape,
     )
 
 
-def enumerate_joint(model, prefix, length, masks, acceptor, local, probability, suppress):
+def enumerate_joint(model, prefix, length, masks, acceptor, local, probability, suppress, escape):
     """Enumerate successful strings, then factor each possible order trace.
 
     The feasible prefix set is computed by brute force before looking at
@@ -67,12 +68,15 @@ def enumerate_joint(model, prefix, length, masks, acceptor, local, probability, 
                 accept = Fraction(1)
                 if k > 1 and len(viable) == 1:
                     accept = Fraction(1, k + 1) if probability is None else Fraction(probability)
+                elif k > 1:
+                    accept = 1 - Fraction(escape)
                 if x in viable and accept:
                     weights[k] = remaining * accept * Fraction(row[x], sum(row[y] for y in allowed))
                 if accept == 1:
                     break
                 remaining *= 1 - accept
-                blocked = viable
+                if len(viable) == 1:
+                    blocked = viable
             paths = {
                 orders + (k,): p * w for orders, p in paths.items() for k, w in weights.items()
             }
@@ -80,11 +84,13 @@ def enumerate_joint(model, prefix, length, masks, acceptor, local, probability, 
     return joint
 
 
-@pytest.mark.parametrize("mode", ["fixed", "local"])
+@pytest.mark.parametrize(
+    "mode,escape", [("fixed", 0), ("local", 0), ("fixed", 0.125), ("fixed", 1.0)]
+)
 @pytest.mark.parametrize("probability", [0.0, None, 1.0])
 @pytest.mark.parametrize("suppress", [False, True])
 @pytest.mark.parametrize("regular", [False, True])
-def test_joint_against_fractions(mode, probability, suppress, regular):
+def test_joint_against_fractions(mode, escape, probability, suppress, regular):
     model = bp.OrderStackModel.from_sequences(
         ["ABCDAB", "BCDCA", "CDBD", "DCABA", "DADA", "BDBD"], max_order=4
     )
@@ -97,7 +103,7 @@ def test_joint_against_fractions(mode, probability, suppress, regular):
     )
     spec = bp.ConstraintSet(positional=masks, regular_acceptors=(weighted,) if regular else ())
     plan = bp.prepare_constrained_order_stack_plan(
-        model, spec, length=3, policy=policy(mode, probability, suppress)
+        model, spec, length=3, policy=policy(mode, probability, suppress, escape)
     )
     assert plan.is_regular == regular
     for prefix in ("ABCD", "D", "???CD", "ABCD"):
@@ -112,6 +118,7 @@ def test_joint_against_fractions(mode, probability, suppress, regular):
             mode == "local",
             probability,
             suppress,
+            escape,
         )
         z = sum(expected.values())
         assert r.partition_function == pytest.approx(float(z))
@@ -245,6 +252,84 @@ def test_deterministic_local_and_reference_stack_stay_distinct():
         assert seq == tuple("CDEFG")
         assert tuple(t.order for t in trace) == expected
         assert trace[3].context == ("D", "E")
+
+
+@pytest.mark.parametrize("escape", [-0.1, 1.01, math.inf, math.nan])
+def test_escape_validation(escape):
+    with pytest.raises(ValueError, match="escape_probability"):
+        policy("fixed", escape=escape)
+
+
+def test_escape_only_for_fixed():
+    with pytest.raises(ValueError, match="fixed"):
+        policy("local", escape=0.1)
+    assert bp.SharedBackoffPolicy("fixed").escape_probability == 0
+
+
+@pytest.mark.parametrize("epsilon", [1e-30, 0.01, 1.0])
+@pytest.mark.parametrize("regular", [False, True])
+def test_conditioning_forces_multi_successor_escape(epsilon, regular):
+    model = bp.OrderStackModel.from_sequences(["ABC", "ABJ", "QBE"], max_order=2)
+    p = policy("fixed", escape=epsilon)
+    loose = bp.run_constrained_order_stack(model, length=1, prefix="AB", policy=p)
+    assert loose.partition_function == pytest.approx(1)
+    assert loose.conditional_probability("C") == pytest.approx((1 - epsilon) / 2 + epsilon / 3)
+    assert loose.conditional_probability("C", orders=(1,)) == pytest.approx(
+        epsilon / 3, rel=1e-12, abs=0
+    )
+    spec = (
+        bp.ConstraintSet(regular_acceptors=(bp.positional_acceptor(1, {0: "E"}),))
+        if regular
+        else bp.ConstraintSet(positional={0: "E"})
+    )
+    r = bp.run_constrained_order_stack(model, spec, length=1, prefix="AB", policy=p)
+    assert r.partition_function == pytest.approx(epsilon / 3, rel=1e-12, abs=0)
+    assert r.partition_function == pytest.approx(
+        loose.conditional_probability("E"), rel=1e-12, abs=0
+    )
+    assert r.conditional_probability("E", orders=(1,)) == pytest.approx(1)
+    seq, (step,) = r.sample_with_trace(rng=7)
+    assert seq == ("E",) and step.order == 1
+    assert step.escaped_orders == (2,) and step.skipped_orders == ()
+
+
+def test_future_constraint_reweights_escape_even_for_an_identical_emission():
+    # Only C can precede the final D. The two ways of emitting C contribute
+    # 1/2 * 1/2 and 1/2 * 1/3, giving a posterior escape probability of 2/5.
+    model = bp.OrderStackModel.from_sequences(["ABCD", "ABJF", "QBEF"], max_order=2)
+    r = bp.run_constrained_order_stack(
+        model,
+        bp.ConstraintSet(positional={1: "D"}),
+        length=2,
+        prefix="AB",
+        policy=policy("fixed", escape=0.5),
+    )
+    assert dict(r.start_order_masses()) == pytest.approx({2: 1 / 4, 1: 1 / 6})
+    draws = r.sample_many_with_orders(3000, rng=3)
+    assert all(seq == ("C", "D") for seq, _ in draws)
+    assert sum(o[0] == 1 for _, o in draws) / len(draws) == pytest.approx(0.4, abs=0.035)
+
+
+@pytest.mark.parametrize("regular", [False, True])
+def test_multiple_escapes_after_a_declined_singleton(regular):
+    # At ABCD decline X, then escape both Y/Z rows. Only order one offers W.
+    model = bp.OrderStackModel.from_sequences(["ABCDX", "BCDY", "BCDZ", "QDW"], max_order=4)
+    spec = bp.ConstraintSet(
+        positional={0: "W"}, regular_acceptors=(bp.true_acceptor(),) if regular else ()
+    )
+    r = bp.run_constrained_order_stack(
+        model, spec, length=1, prefix="ABCD", policy=policy("fixed", escape=0.01)
+    )
+    assert r.partition_function == pytest.approx(0.8 * 0.01**2 / 4)
+    _, (step,) = r.sample_with_trace(rng=0)
+    assert step.order == 1 and step.escaped_orders == (3, 2)
+    assert step.skipped_orders == (4,) and step.skipped_symbol == "X"
+    assert step.suppressed_skipped_symbol
+    loose = bp.run_constrained_order_stack(
+        model, length=1, prefix="ABCD", policy=policy("fixed", escape=0.01)
+    )
+    assert loose.conditional_probability("X", orders=(2,)) == 0
+    assert loose.conditional_probability("X", orders=(1,)) == pytest.approx(r.partition_function)
 
 
 def test_blocked_non_singleton_and_empty_horizon():

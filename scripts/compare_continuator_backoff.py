@@ -8,10 +8,12 @@ private experiment only at runtime. Never write notes, melodies or model data.
 import argparse
 import json
 import resource
+import statistics
 import sys
 import time
 from collections import Counter
 from pathlib import Path
+from unittest.mock import patch
 
 
 def blocked_slots(counts, fixed, seq, start, max_order, offset):
@@ -53,9 +55,16 @@ def main():
     parser.add_argument("mode", choices=("stack", "longest", "local", "fixed", "forward"))
     parser.add_argument("case", choices=("baseline", "search"))
     parser.add_argument("--seeds", type=int, default=20)
+    parser.add_argument("--escape", type=float, default=0.0)
+    parser.add_argument("--timing-draws", type=int, default=0)
     parser.add_argument("--opening-prefix", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.escape and args.mode != "fixed":
+        parser.error("--escape requires fixed mode")
+    if args.seeds < 1 or args.timing_draws < 0:
+        parser.error("provide at least one seed and a nonnegative timing draw count")
+    import ctor.sequence_model as adapter
     from material32 import intervals, windows
     from pair import (
         ANY,
@@ -83,8 +92,28 @@ def main():
         model.policy = bp.SharedBackoffPolicy(
             "local", bp.SingletonAvoidingBackoffPolicy(acceptance_probability=1.0)
         )
+    elif args.mode == "fixed":
+        model.policy = bp.SharedBackoffPolicy("fixed", escape_probability=args.escape)
     elif args.mode != "stack":
         model.policy = bp.SharedBackoffPolicy(args.mode)
+    # Repeat training on the same encoded material in a fresh adapter. Include
+    # lazy count construction, exclude extraction and the overlap index.
+    fresh = type(model)(kmax=model.kmax, policy=model.policy)
+    start = time.perf_counter()
+    fresh.learn_sequences(model._sequences)
+    training_counts = fresh.order_model.counts
+    train_s = time.perf_counter() - start
+    assert training_counts == model.order_model.counts
+    del fresh, training_counts
+    prepare_times = []
+    prepare_plan = adapter.prepare_constrained_order_stack_plan
+
+    def time_plan(*a, **kw):
+        start = time.perf_counter()
+        plan = prepare_plan(*a, **kw)
+        prepare_times.append(time.perf_counter() - start)
+        return plan
+
     masks = [ANY] * T
     fixed = {0, 1, 31}
     relations = []
@@ -130,6 +159,8 @@ def main():
             "orders": dict(Counter(trace[i].order for i in free)),
             "available4": sum(4 in trace[i].candidate_orders for i in free),
             "skipped4": sum(4 in trace[i].skipped_orders for i in free),
+            "free_escapes": sum(len(getattr(trace[i], "escaped_orders", ())) for i in free),
+            "escapes": sum(len(getattr(s, "escaped_orders", ())) for s in trace.values()),
             "attacks": len(attacks),
             "attacks4": sum(trace[i].order == 4 for i in attacks),
             "empty_bars": sum(not b for b in bars),
@@ -146,8 +177,10 @@ def main():
         "offset": offset,
         "trained_contexts": len(counts),
         "feasible": True,
+        "train_s": train_s,
+        "escape": args.escape,
     }
-    if args.mode == "fixed":
+    if args.mode == "fixed" and not args.escape:
         result["blocked"] = blocked_slots(
             counts,
             set(range(T)).difference(free),
@@ -161,13 +194,15 @@ def main():
         model.rng.seed(seed)
         record = {"seed": seed, "rejected": Counter()}
         for attempt in range(128):
-            t = time.perf_counter()
-            seq = model.sample_sequence(T + 1 - offset, prefix=prefix, constraints=spec)
-            times.append(time.perf_counter() - t)
+            with patch.object(adapter, "prepare_constrained_order_stack_plan", time_plan):
+                t = time.perf_counter()
+                seq = model.sample_sequence(T + 1 - offset, prefix=prefix, constraints=spec)
+                times.append(time.perf_counter() - t)
             if seq is None:
                 assert not rows and attempt == 0
                 result["feasible"] = False
                 plan = next(iter(model._cache.values()))[0].plan
+                assert not plan.for_prefix(prefix).success_mass
                 if hasattr(plan, "log_betas"):
                     # Latest position with no positive mass from any context.
                     result["last_dead_index"] = max(
@@ -191,7 +226,21 @@ def main():
         if not result["feasible"]:
             break
         rows.append(record)
+    assert len(prepare_times) == 1
+    warm = []
+    if rows and args.timing_draws:
+        model.rng.seed(0)
+        for _ in range(args.timing_draws):
+            t = time.perf_counter()
+            draw = model.sample_sequence(T + 1 - offset, prefix=prefix, constraints=spec)
+            warm.append(time.perf_counter() - t)
+            assert draw and all(x in spec.positional[i] for i, x in enumerate(draw))
+        assert model.cache_misses == 1
     result.update(
+        prepare_s=prepare_times[0],
+        timing_draws=len(warm),
+        warm_median_ms=statistics.median(warm) * 1000 if warm else None,
+        warm_mean_ms=statistics.mean(warm) * 1000 if warm else None,
         first_call_s=times[0],
         subsequent_calls_s=sum(times[1:]),
         calls=len(times),

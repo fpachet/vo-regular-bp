@@ -395,8 +395,12 @@ for mode in ("local", "fixed"):
 
 Local mode counts successors that can complete the request. Fixed mode counts
 learned successors before conditioning, so a request can have zero mass even
-when a lower-order continuation exists. See the [semantics and API](docs/shared_backoff.md)
-and [Bach and Continuator comparison](reports/shared_backoff.md).
+when a lower-order continuation exists. To keep such paths available, use
+`SharedBackoffPolicy("fixed", escape_probability=0.01)`. This gives each
+multi-successor row above order one a 1% prior chance to back off. The
+default is zero. See the [semantics and API](docs/shared_backoff.md),
+[initial comparison](reports/shared_backoff.md) and
+[escape experiments and timings](reports/escape.md).
 
 ### Forced cycles in rolling generation
 

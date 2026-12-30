@@ -36,18 +36,24 @@ from .positional_bp import (
 class SharedBackoffPolicy:
     """Select fixed-source conditioning or constraint-dependent local backoff.
 
-    The singleton parameter is a prior. A posterior order draw also accounts
-    for the probability of successful completion through each branch.
+    The singleton parameter is a prior. Fixed mode can also decline a row
+    with multiple successors with probability escape_probability. A posterior
+    order draw accounts for successful completion through each branch.
     """
 
     mode: Literal["fixed", "local"]
     singleton: SingletonAvoidingBackoffPolicy = field(
         default_factory=SingletonAvoidingBackoffPolicy
     )
+    escape_probability: float = 0.0
 
     def __post_init__(self):
         if self.mode not in ("fixed", "local"):
             raise ValueError("mode must be 'fixed' or 'local'")
+        if not 0 <= self.escape_probability <= 1:
+            raise ValueError("escape_probability must be between 0 and 1")
+        if self.escape_probability and self.mode != "fixed":
+            raise ValueError("escape_probability is only available in fixed mode")
         if not isinstance(self.singleton, SingletonAvoidingBackoffPolicy):
             raise TypeError("expected a SingletonAvoidingBackoffPolicy")
         if self.singleton.min_singleton_order < 2:
@@ -70,6 +76,7 @@ class _Option:
     skipped_symbol: Symbol | None
     singleton: bool
     suppressed: bool
+    escaped: tuple[int, ...]
 
 
 class _SuffixGraph:
@@ -120,6 +127,7 @@ class _SuffixGraph:
         """
         policy = self.policy.singleton
         skipped = ()
+        escaped = ()
         blocked = None
         suppressed = False
         remaining = 0.0
@@ -137,9 +145,20 @@ class _SuffixGraph:
             if not candidates:
                 continue
             singleton = len(candidates) == 1 and k >= policy.min_singleton_order
-            accept = policy.singleton_acceptance_probability(k) if singleton else 1.0
-            if accept:
-                base = remaining + math.log(accept) - math.log(sum(row.values()))
+            if singleton:
+                accept = policy.singleton_acceptance_probability(k)
+                log_accept = math.log(accept) if accept else NEG_INF
+                log_decline = math.log1p(-accept) if accept < 1 else NEG_INF
+            elif k > 1 and len(candidates) > 1 and self.policy.escape_probability:
+                # Preserve escapes smaller than one ulp at 1.0. No particular
+                # symbol was declined, so keep any earlier singleton block.
+                epsilon = self.policy.escape_probability
+                log_accept = math.log1p(-epsilon) if epsilon < 1 else NEG_INF
+                log_decline = math.log(epsilon)
+            else:
+                log_accept, log_decline = 0.0, NEG_INF
+            if log_accept != NEG_INF:
+                base = remaining + log_accept - math.log(sum(row.values()))
                 for x in candidates:
                     options.append(
                         _Option(
@@ -150,13 +169,17 @@ class _SuffixGraph:
                             blocked,
                             singleton,
                             suppressed,
+                            escaped,
                         )
                     )
-            if accept == 1.0:
+            if log_decline == NEG_INF:
                 break
-            remaining += math.log1p(-accept)
-            skipped += (k,)
-            blocked = next(iter(candidates))
+            remaining += log_decline
+            if singleton:
+                skipped += (k,)
+                blocked = next(iter(candidates))
+            else:
+                escaped += (k,)
         return tuple(options)
 
 
@@ -207,14 +230,39 @@ class SharedBackoffPlan:
             # Contiguous log doubles keep prefix-independent plans compact.
             self.log_betas = [array("d") for _ in range(length + 1)]
             self.log_betas[-1] = array("d", [0.0]) * len(self.graph.ids)
-            for i in range(length - 1, -1, -1):
-                for state in range(len(self.graph.ids)):
-                    self.log_betas[i].append(self._mass(state, self._future(i, state)))
+            if policy.mode == "fixed":
+                self._fixed_positional()
+            else:
+                for i in range(length - 1, -1, -1):
+                    for state in range(len(self.graph.ids)):
+                        self.log_betas[i].append(self._mass(state, self._future(i, state)))
         else:
             self.log_betas = [{} for _ in range(length + 1)]
         # The Continuator adapter estimates positional cache sizes by reading
         # the width of each table. There is only one shared table here.
         self.backwards = {0: self.log_betas}
+
+    def _fixed_positional(self):
+        # All orders emitting x share its destination. Marginalize the fixed
+        # prior once per context, retaining the joint options for sampling.
+        rows = []
+        for state, targets in enumerate(self.graph.targets):
+            groups = {}
+            for opt in self._decisions(state, None):
+                groups.setdefault(opt.symbol, []).append(opt.log_prior)
+            rows.append(tuple((x, targets[x], log_sum(p)) for x, p in groups.items()))
+        for i in range(self.length - 1, -1, -1):
+            allowed = self.masks[i]
+            child = self.log_betas[i + 1]
+            current = self.log_betas[i]
+            for row in rows:
+                current.append(
+                    log_sum(
+                        prior + child[d]
+                        for x, d, prior in row
+                        if x in allowed and child[d] != NEG_INF
+                    )
+                )
 
     def _options(self, state, future):
         viable = frozenset(future) if self.policy.mode == "local" else None
@@ -412,6 +460,7 @@ class SharedBackoffResult:
                         skipped_symbol=opt.skipped_symbol,
                         accepted_singleton=opt.singleton,
                         suppressed_skipped_symbol=opt.suppressed,
+                        escaped_orders=opt.escaped,
                     )
                 )
             else:

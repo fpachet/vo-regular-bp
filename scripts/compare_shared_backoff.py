@@ -22,13 +22,15 @@ from paper.variable_order_regular_bp.scripts.eval_bach_scalability import (
 
 
 def run(pitches, bundle, windows, k, policy, args):
-    model = bp.OrderStackModel.from_sequences([pitches], max_order=k)
+    def train():
+        return bp.OrderStackModel.from_sequences([pitches], max_order=k)
+
     spec = bp.ConstraintSet(
         positional=bundle.positional_constraints,
         regular_acceptors=(bundle.regular_acceptor,),
     )
 
-    def prepare():
+    def prepare(model):
         backend = bp.prepare_constrained_order_stack(
             model,
             spec,
@@ -40,23 +42,31 @@ def run(pitches, bundle, windows, k, policy, args):
         backend.result.start_order_masses()
         return backend
 
-    # Measure memory separately from timings, after warming the model.
-    prepare()
+    # Give every preparation fresh counts, including the independent stack
+    # which otherwise reuses compiled graphs. Keep profiling out of timings.
+    prepare(train())
+    model = train()
     tracemalloc.start()
-    prepare()
+    prepare(model)
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
-    durations, sampling, copies = [], [], []
+    training, durations, sampling, copies = [], [], [], []
     orders, interior, distinct = Counter(), Counter(), set()
     for seed in range(args.seed, args.seed + args.repeats):
+        del model
         start = time.perf_counter()
-        backend = prepare()
+        model = train()
+        training.append(time.perf_counter() - start)
+        start = time.perf_counter()
+        backend = prepare(model)
         durations.append(time.perf_counter() - start)
+        log_mass = getattr(backend.result, "log_partition_function", None)
         if not backend.result.success_mass:
             break
         start = time.perf_counter()
         draws = backend.sample_many_with_orders(args.samples, rng=random.Random(seed))
         sampling.append(time.perf_counter() - start)
+        del backend
         for draw in draws:
             assert bundle.validation_acceptor.accepts(draw.sequence)
             orders.update(draw.orders)
@@ -82,7 +92,8 @@ def run(pitches, bundle, windows, k, policy, args):
         "orders": " ".join(f"{i}={orders[i]}" for i in sorted(orders)),
         "mean_copy": statistics.mean(copies) if copies else None,
         "max_copy": max(copies, default=None),
-        "log_mass": getattr(backend.result, "log_partition_function", None),
+        "log_mass": log_mass,
+        "train_ms": statistics.median(training) * 1000,
         "prepare_ms": statistics.median(durations) * 1000,
         "sample_ms": statistics.median(sampling) * 1000 / args.samples if sampling else None,
         "peak_mib": peak / 1024**2,
@@ -95,7 +106,16 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--samples", type=int, default=100)
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument(
+        "--escapes",
+        type=float,
+        nargs="+",
+        default=[],
+        help="additional fixed-source escape probabilities, e.g. .001 .01 .05",
+    )
     args = parser.parse_args()
+    if min(args.samples, args.repeats) < 1:
+        parser.error("--samples and --repeats must be positive")
     args.output.parent.mkdir(exist_ok=True, parents=True)
     pitches = load_bach_pitches()
     bundle, _ = build_policy_stack_optimized_constraint(pitches, set(pitches), 32, 5, 0)
@@ -109,11 +129,17 @@ def main():
         ),
         "local": bp.SharedBackoffPolicy("local"),
     }
+    for rate in args.escapes:
+        if rate:
+            policies[f"fixed_{rate}"] = bp.SharedBackoffPolicy("fixed", escape_probability=rate)
     with args.output.open("w", newline="") as handle:
         writer = None
         for k in range(1, 7):
             for name, policy in policies.items():
-                row = dict(policy=name, **run(pitches, bundle, windows, k, policy, args))
+                escape = policy.escape_probability if name.startswith("fixed") else None
+                row = dict(
+                    policy=name, escape=escape, **run(pitches, bundle, windows, k, policy, args)
+                )
                 if writer is None:
                     writer = csv.DictWriter(handle, fieldnames=row, lineterminator="\n")
                     writer.writeheader()
